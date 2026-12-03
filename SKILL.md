@@ -1,11 +1,13 @@
 ---
 name: fnos-developer
-version: 1.0.0
-description: 面向飞牛 fnOS 应用开发、打包、生命周期脚本、桌面入口、统一网关、文件授权与开放 API 接入的工程化 Skill。用于新建或改造 .fpk 应用、生成 manifest/config/cmd/wizard/UI 文件、接入 @trimjs/web-app、调用 Unix Socket 后端 API、排查权限和错误码，并执行最小权限与路径安全审查。
+version: 1.1.0
+description: 面向飞牛 fnOS 应用开发、打包、签名、生命周期脚本、桌面入口、统一网关、文件授权与开放 API 接入的工程化 Skill。用于新建或改造 .fpk 应用、生成 manifest/config/cmd/wizard/UI 文件、配置开发者证书并对应用包签名、接入 @trimjs/web-app、调用 Unix Socket 后端 API、排查权限和错误码，并执行最小权限与路径安全审查。
 source_docs:
   - https://developer.fnnas.com/docs/guide/
+  - https://developer.fnnas.com/docs/quick-started/app-signing/
+  - https://developer.fnnas.com/docs/cli/fnpack/
   - https://developer.fnnas.com/api/overview/
-source_snapshot: 2026-08-06
+source_snapshot: 2026-12-03
 ---
 
 # 飞牛 fnOS 开发 Skill
@@ -17,6 +19,7 @@ source_snapshot: 2026-08-06
 本 Skill 覆盖：
 
 - 创建和打包 `.fpk` 应用。
+- 开发者证书申请、导入与应用包签名。
 - `manifest`、`config/privilege`、`config/resource`、`app/ui/config`、`wizard/*`、`cmd/*`。
 - 静态 CGI、独立端口服务、统一网关、Docker 项目。
 - 前端 `@trimjs/web-app` JS SDK。
@@ -36,6 +39,7 @@ source_snapshot: 2026-08-06
 - “文件授权、目录授权、ACL、语义路径、打开文件管理器”。
 - “统一网关、gatewayPrefix、gatewaySocket、X-Trim-* Header”。
 - “fnpack、appcenter-cli、安装失败、Scope/Token/Forbidden/Not Found”。
+- “开发者证书、应用签名、cert、--nosign、上架签名校验”。
 
 ## 首要原则
 
@@ -46,6 +50,7 @@ source_snapshot: 2026-08-06
 5. **Token 只在后端内存中使用。** 每次从 `TRIM_API_TOKEN` 读取，不持久化、不打印、不下发前端。
 6. **路径一律视为不可信输入。** 标准化路径，拒绝 `..`、符号链接逃逸和越界访问；执行文件操作前检查授权范围与当前用户 ACL。
 7. **输出必须可验证。** 给出目录树、关键文件、构建命令、安装命令、验收步骤和已知假设。
+8. **正式包必须签名。** 提交上架的 `.fpk` 使用有效开发者证书；`--nosign` 只用于本地调试，私钥不外传、不入库。
 
 ## 开始任务前
 
@@ -55,6 +60,7 @@ source_snapshot: 2026-08-06
 - 开放 API、Scope、方法和错误码：`references/open-api.md`
 - 安全与审查清单：`references/security-review.md`
 - 构建、安装和排错：`references/build-test.md`
+- 开发者证书与 `.fpk` 签名：`references/app-signing.md`
 
 用户提供现有项目时，优先检查实际文件，不要从零重写。先执行：
 
@@ -323,7 +329,22 @@ Authorization: Bearer ${TRIM_API_TOKEN}
 - 调用 `trim.file.convertPath`
 - 必须传当前界面 `language`
 
-### 10. 验证
+### 10. 签名打包
+
+提交上架的应用包必须使用当前开发者的有效证书签名：
+
+```bash
+fnpack cert import -key ./developer.key -crt ./developer.crt
+fnpack cert status
+fnpack build
+```
+
+- 私钥 `developer.key` 只保存在本地签名材料目录，不进入应用项目、代码仓库或 `.fpk`。
+- `fnpack` 自动生成 `META-INF/signature.json`、`META-INF/checksums.json` 和 `META-INF/developer.crt`。
+- 本地调试可用 `fnpack build --nosign`，这类包不能提交上架。
+- 证书生成、申请、注销与排查见 `references/app-signing.md`。
+
+### 11. 验证
 
 生成或修改完成后：
 
@@ -331,6 +352,8 @@ Authorization: Bearer ${TRIM_API_TOKEN}
 python scripts/validate_fnos_project.py /path/to/project
 fnpack build --directory /path/to/project
 ```
+
+本地调试包可在项目目录执行 `fnpack build --nosign`；`--nosign` 包不能提交上架。
 
 在测试设备上：
 
@@ -370,6 +393,7 @@ appcenter-cli install-fpk myapp.fpk --env config.env
 10. 文件操作是否同时满足授权范围、ACL 和路径边界。
 11. 升级/卸载是否保护用户数据。
 12. 构建、安装和回归步骤是否完整。
+13. 提交包是否使用有效开发者证书签名，是否误用了 `--nosign`。
 
 问题按严重度输出：
 
@@ -387,7 +411,7 @@ appcenter-cli install-fpk myapp.fpk --env config.env
 1. 设计摘要与假设。
 2. 目录树。
 3. 每个关键文件的完整内容。
-4. 构建和安装命令。
+4. 构建、签名和安装命令。
 5. 验收与安全测试。
 6. 仍需用户替换的值。
 
@@ -407,10 +431,15 @@ appcenter-cli install-fpk myapp.fpk --env config.env
 - 不在页面加载、定时器或无用户手势的异步回调中自动弹出授权窗口。
 - 不声明全部 Scope 以“省事”。
 - 不声称启发式校验脚本等同于官方构建和设备测试。
+- 不把 `developer.key` 私钥放进应用项目、代码仓库或 `.fpk`，不上传私钥。
+- 不使用 `fnpack build --nosign` 生成的包提交上架。
+- 不复用已泄露或已注销证书对应的私钥。
 
 ## 官方资料
 
 - 开发指南：https://developer.fnnas.com/docs/guide/
+- 应用签名：https://developer.fnnas.com/docs/quick-started/app-signing/
+- fnpack：https://developer.fnnas.com/docs/cli/fnpack/
 - 开放 API：https://developer.fnnas.com/api/overview/
 
 文档可能更新。遇到版本相关、未收录字段或新接口时，重新查询官方页面并在结果中标注依据日期。

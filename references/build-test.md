@@ -13,6 +13,11 @@ fnpack create <appname> --template docker
 fnpack create <appname> --template docker --without-ui true
 fnpack build
 fnpack build --directory <path>
+fnpack build --nosign
+fnpack build --key ./developer.key --cert ./developer.crt
+fnpack cert import -key ./developer.key -crt ./developer.crt
+fnpack cert import -crt ./developer.crt
+fnpack cert status
 ```
 
 `fnpack` 基础检查包括：
@@ -29,6 +34,8 @@ fnpack build --directory <path>
 
 官方工具下载版本会变化，下载前查看最新官方页面。
 
+提交上架的应用包必须使用有效开发者证书签名；`--nosign` 只用于本地调试。证书准备、导入和排查见 `references/app-signing.md`。
+
 ### appcenter-cli
 
 在 fnOS 设备上使用：
@@ -44,14 +51,16 @@ appcenter-cli start myapp
 appcenter-cli stop myapp
 ```
 
-手动交互测试优先使用应用中心界面；重复安装、CI 或脚本化测试使用 CLI。
+手动交互测试优先使用应用中心界面；重复安装、CI 或脚本化测试使用 CLI。应用中心手动安装会联网校验签名证书；`appcenter-cli` 不提供相同的确认交互。
 
 ## 2. 本地预检
 
 ```bash
 python scripts/validate_fnos_project.py /path/to/project
-fnpack build --directory /path/to/project
+cd /path/to/project && fnpack build --nosign
 ```
+
+本地调试包使用 `--nosign`；发布验证前改为配置证书后执行 `fnpack build`。
 
 检查：
 
@@ -228,6 +237,15 @@ fnpack build --directory /path/to/project
 - 初始化是否先调用 `getPlatformConfig`。
 - 移动 App 内嵌页和独立浏览器不支持 `$on`，需要降级策略。
 
+### 安装或上传报签名问题
+
+- 手动安装提示“未经验证应用”：包缺少可信签名，通常是用了 `fnpack build --nosign`。
+- 提示“安装文件校验失败”：检查证书是否有效、是否已注销，以及证书所有者与应用归属是否一致。
+- 提示“无法校验安装文件”：检查设备网络及校验服务连接，恢复后重试。
+- 上传提示“签名证书不一致”：核对登录开发者账号、签名证书和应用归属。
+- `fnpack cert status` 查看本地证书状态、有效期和文件位置；本地导入不代表已通过平台校验。
+- 完整流程见 `references/app-signing.md`。
+
 ## 8. 发布前矩阵
 
 至少覆盖：
@@ -241,8 +259,9 @@ fnpack build --directory /path/to/project
 - 依赖在线/离线或不可用。
 - 授权存在/撤销/路径删除。
 - 设备重启、应用重启。
+- 最终提交包使用有效开发者证书签名，且未使用 `--nosign`。
 
-发布材料通常包括最终 `.fpk`、应用图标、真实界面截图和准确 `manifest`。上架流程可能变化，提交前查看最新官方页面。
+发布材料通常包括最终 `.fpk`、应用图标、真实界面截图和准确 `manifest`。最终 `.fpk` 应是签名包，并先完成安装与主流程测试再提交。上架流程可能变化，提交前查看最新官方页面。
 
 ## 官方来源
 
@@ -250,5 +269,6 @@ fnpack build --directory /path/to/project
 - https://developer.fnnas.com/docs/quick-started/create-application/
 - https://developer.fnnas.com/docs/quick-started/test-application/
 - https://developer.fnnas.com/docs/quick-started/publish-application/
+- https://developer.fnnas.com/docs/quick-started/app-signing/
 - https://developer.fnnas.com/docs/cli/fnpack/
 - https://developer.fnnas.com/docs/cli/appcentercli/
