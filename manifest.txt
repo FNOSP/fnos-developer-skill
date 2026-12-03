@@ -5,6 +5,7 @@ references/package-model.md
 references/open-api.md
 references/security-review.md
 references/build-test.md
+references/app-signing.md
 templates/node-trim-api-client.mjs
 templates/frontend-auth-flow.ts
 templates/cmd-main.sh
