@@ -1,6 +1,6 @@
 # fnOS 应用包与运行模型参考
 
-> 官方资料快照：2026-08-06。版本敏感字段以最新官方文档为准。
+> 官方资料快照：2026-12-06。版本敏感字段先看 `references/current-updates.md` 与最新官方文档。
 
 ## 1. 安装后的目录模型
 
@@ -59,7 +59,7 @@
 | `display_name` | 用户可见名称 |
 | `desc` | 应用描述 |
 | `source` | 第三方应用使用 `thirdparty` |
-| `platform` | `x86`、`arm`、`all`；只有无架构相关二进制时才用 `all` |
+| `platform` | `x86`、`arm`、`all`；省略时默认 `x86`；`all` 不会自动让二进制/镜像跨架构，必要时分别打包并在两种架构验证 |
 | `maintainer` / `maintainer_url` | 开发者信息 |
 | `distributor` / `distributor_url` | 可选发布者信息 |
 | `os_min_version` / `os_max_version` | 按真实兼容与测试范围声明 |
@@ -68,8 +68,8 @@
 | `install_dep_apps` | 直接依赖；多个依赖用 `:`，最低版本用 `>` |
 | `desktop_uidir` | UI 目录，默认 `ui` |
 | `desktop_applaunchname` | 应用卡片打开的入口 ID |
-| `service_port` | 应用服务端口 |
-| `checkport` | 启动前是否检查端口，默认 `true` |
+| `service_port` | 应用宿主端口；fnOS `1.2.1200+` 可用英文逗号声明多端口或 `${wizard_port}` 向导变量，任一冲突阻止启动 |
+| `checkport` | 启动前是否检查所有声明端口，默认 `true`；端口服务和 Docker 宿主映射通常保持开启 |
 | `disable_authorization_path` | 是否隐藏应用设置中的授权目录设置 |
 | `changelog` | 面向用户的更新说明 |
 | `micro_app` | 使用开放平台 JS SDK 时设置 `true` |
@@ -114,6 +114,8 @@ checkport=false
 - `status`：运行返回 `0`，未运行返回 `3`。
 - 普通失败返回非零，常用 `1`。
 - 用户可见错误先写 `TRIM_TEMP_LOGFILE`。
+- Native 服务 `start` 在合理超时内验证端口/Socket/健康检查真正就绪；仅 PID 存活不等于服务可用。
+- Docker 项目由系统管理容器 start/stop，`cmd/main` 通常只需准确实现 `status`，不要套用 Native 模板。
 - 升级脚本用于数据迁移、配置迁移和兼容检查。
 - 卸载逻辑不得擅自删除用户数据。
 
@@ -157,8 +159,9 @@ checkport=false
 - `TRIM_KERNEL_VERSION`
 - `TRIM_SYS_MACHINE_ID`
 - `TRIM_SYS_LANGUAGE`
+- `TRIM_SYS_TIMEZONE`（IANA 时区，如 `Asia/Shanghai`；fnOS `1.2.1200+`，Docker Compose 也可使用）
 
-向导字段会以同名环境变量提供，不加 `TRIM_` 前缀。
+向导字段会以同名环境变量提供，不加 `TRIM_` 前缀。使用多端口向导变量或 `TRIM_SYS_TIMEZONE` 时，将 `os_min_version` 至少设为 `1.2.1200`。
 
 ## 5. 权限模型
 
@@ -174,9 +177,9 @@ checkport=false
 }
 ```
 
-`join-groups` 仅用于真实需要的系统组，例如视频、渲染或设备访问。每增加一个组都扩大访问面。
+`join-groups` 仅用于真实需要的系统组，例如按设备权限加入 `video`、`render`。每增加一个组都扩大访问面。GPU 还要求驱动/加速库匹配；Docker 必须额外传入设备，并为容器内非 root 进程配置对应组，宿主 `join-groups` 不会自动传入容器。
 
-Root 模式只用于没有更窄方案的特权准备任务。长期服务应尽量降权，例如：
+`run-as=root` 或长期以 root 对外提供 Web/后台监听服务的应用不能上架。若确需特权准备，应限制范围并在接收请求前降到包用户，例如：
 
 ```bash
 runuser -u "$TRIM_USERNAME" -- "$TRIM_APPDEST/server/myapp"
@@ -232,6 +235,14 @@ runuser -u "$TRIM_USERNAME" -- "$TRIM_APPDEST/server/myapp"
 
 `path` 相对于 `app`，目录中应包含 `docker-compose.yaml`。
 
+Docker 规则：
+
+- fnOS 按 `docker-project` 管理容器 start/stop；`cmd/main` 的 start/stop 通常无额外操作，但 `status` 必须准确检查代表应用可用性的容器。
+- Compose 端口映射使用宿主 `TRIM_SERVICE_PORT`，`manifest.service_port` 声明宿主端口并通常保持 `checkport=true`。
+- 只走统一网关时可以不声明 `service_port`；将 `${TRIM_APPDEST}` 挂入容器，让服务在挂载目录创建 Socket。
+- `config/privilege` 控制宿主包用户，不自动改变容器内进程身份。
+- `platform=all` 不会使单架构镜像跨架构。
+
 ### API Scope
 
 ```json
@@ -282,25 +293,26 @@ runuser -u "$TRIM_USERNAME" -- "$TRIM_APPDEST/server/myapp"
 }
 ```
 
-文件入口会收到 `path` 查询参数。必须重新验证授权、ACL 和路径边界。
+文件入口会收到 `path` 查询参数。入口声明 `fileTypes` 且资源声明包含 `trim.file.userAccess` 时，从文件管理器打开文件会自动授予该文件的个人授权；该授权仍不替代 ACL 与路径边界校验，且不会出现在目录授权查询列表中。
 
-## 8. index.cgi
+端口与 `url` 也可引用向导变量，例如 `${wizard_port}`、`${wizard_path}`。
 
-适合静态页面和轻量请求，不支持 WebSocket。每次请求启动 CGI 进程，不适合高流量、长耗时或复杂 API。
+## 8. 飞牛 App WebUI 容器
 
-常见路径：
+飞牛 App `1.36.0+` 支持在入口的 `feature.app` 中设置容器样式：
 
-```text
-/cgi/ThirdParty/{appname}/index.cgi/
-```
+- `navigationStyle`: `default` / `custom`
+- `navigationBarTextStyle`: `auto` / `black` / `white`
+- `navigationBarBackgroundColor`: `auto` / 六位 `RRGGBB`
+- `statusBarStyle`: `default` / `hidden`
+- `backgroundColor`: `auto` / 六位 `RRGGBB`
+- `pageOrientation`: `auto` / `portrait` / `landscape`
+- `desktopMode`: `auto` / `true` / `false`
+- `hideCopyLink`: `true` / `false`
 
-安全要求：
+颜色不带 `#`。桌面 Web 和旧 App 会忽略这些字段；`navigationStyle=custom` 时应用自己绘制顶栏。完整示例与默认值见 `references/current-updates.md` 和 `templates/ui.gateway-mobile.json`。
 
-- 拒绝目录穿越。
-- 仅从预期应用目录提供文件。
-- 不直接执行请求参数。
-- 不把请求路径拼入 shell 命令。
-- 使用真实路径/规范化路径验证最终目标仍在允许根目录中。
+官方已在 2026-12-02 移除 `index.cgi` 方案。静态页面也应由小型服务通过统一网关提供，不再生成 `/cgi/ThirdParty/.../index.cgi` 入口。
 
 ## 9. 统一网关
 
@@ -430,10 +442,12 @@ install_dep_apps=database>2.2.2:cache
 - https://developer.fnnas.com/docs/core-concepts/privilege/
 - https://developer.fnnas.com/docs/core-concepts/resource/
 - https://developer.fnnas.com/docs/core-concepts/app-entry/
-- https://developer.fnnas.com/docs/core-concepts/index-cgi/
 - https://developer.fnnas.com/docs/core-concepts/gateway-registration/
 - https://developer.fnnas.com/docs/core-concepts/wizard/
 - https://developer.fnnas.com/docs/core-concepts/dependency/
 - https://developer.fnnas.com/docs/core-concepts/middleware/
 - https://developer.fnnas.com/docs/core-concepts/runtime/
 - https://developer.fnnas.com/docs/core-concepts/icon/
+- https://developer.fnnas.com/docs/examples/native/
+- https://developer.fnnas.com/docs/examples/docker/
+- https://developer.fnnas.com/docs/faq/

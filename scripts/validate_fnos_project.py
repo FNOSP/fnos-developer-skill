@@ -34,6 +34,21 @@ TEXT_SUFFIXES = {
 MAX_SCAN_BYTES = 2 * 1024 * 1024
 
 
+def version_tuple(value: str) -> tuple[int, ...]:
+    """Parse the numeric prefix of an fnOS version for minimum-version checks."""
+    match = re.match(r"\s*(\d+(?:\.\d+)*)", value)
+    return tuple(int(part) for part in match.group(1).split(".")) if match else ()
+
+
+def version_before(value: str, minimum: str) -> bool:
+    current = version_tuple(value)
+    target = version_tuple(minimum)
+    if not current:
+        return True
+    width = max(len(current), len(target))
+    return current + (0,) * (width - len(current)) < target + (0,) * (width - len(target))
+
+
 @dataclass(frozen=True)
 class Issue:
     severity: str
@@ -153,7 +168,7 @@ class Validator:
         for error in errors:
             self.add("high", "manifest.syntax", path, error)
 
-        required = ["appname", "version", "display_name", "source", "platform"]
+        required = ["appname", "version", "display_name", "source"]
         for field in required:
             if not self.manifest.get(field):
                 self.add("blocker", "manifest.missing_field", path, f"缺少基础字段 {field}。")
@@ -163,8 +178,10 @@ class Validator:
             self.add("medium", "manifest.appname_format", path, "appname 含非常规字符；确认与系统命名规则和路径一致。")
         if self.manifest.get("source") and self.manifest.get("source") != "thirdparty":
             self.add("medium", "manifest.source", path, "第三方应用通常应使用 source=thirdparty。")
-        platform = self.manifest.get("platform")
-        if platform and platform not in {"x86", "arm", "all"}:
+        platform = self.manifest.get("platform", "x86")
+        if "platform" not in self.manifest:
+            self.add("info", "manifest.platform_default", path, "未声明 platform，系统默认 x86；建议显式声明实际支持架构。")
+        if platform not in {"x86", "arm", "all"}:
             self.add("high", "manifest.platform", path, "platform 应为 x86、arm 或 all。")
         if platform == "all" and self._has_native_binaries():
             self.add("high", "manifest.platform_all_native", path, "发现疑似原生二进制，但 platform=all；请按目标架构构建并声明。")
@@ -180,6 +197,35 @@ class Validator:
         ctl_stop = self.manifest.get("ctl_stop", "").lower()
         if ctl_stop != "false" and not (self.root / "cmd" / "main").is_file():
             self.add("high", "manifest.ctl_without_main", path, "应用保留运行控制，但缺少 cmd/main。")
+
+        service_port = self.manifest.get("service_port", "")
+        os_min = self.manifest.get("os_min_version", "")
+        uses_new_port_syntax = "," in service_port or "${" in service_port
+        for variable in re.findall(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}", service_port):
+            declared = any(
+                re.search(rf'"field"\s*:\s*"{re.escape(variable)}"', source)
+                for source_path, source in self.text_files.items()
+                if source_path.parent == self.root / "wizard"
+            )
+            if not declared:
+                self.add("high", "manifest.service_port_wizard_missing", path, f"service_port 引用向导变量 {variable}，但 wizard/* 未声明对应 field。")
+        uses_timezone = any(
+            "TRIM_SYS_TIMEZONE" in source
+            for source_path, source in self.text_files.items()
+            if source_path.suffix.lower() != ".md"
+        )
+        if (uses_new_port_syntax or uses_timezone) and version_before(os_min, "1.2.1200"):
+            features = []
+            if uses_new_port_syntax:
+                features.append("多端口/向导端口")
+            if uses_timezone:
+                features.append("TRIM_SYS_TIMEZONE")
+            self.add(
+                "high", "manifest.min_version_1200", path,
+                f"使用 {'、'.join(features)}，必须设置 os_min_version>=1.2.1200。",
+            )
+        if service_port and self.manifest.get("checkport", "true").lower() == "false":
+            self.add("medium", "manifest.checkport_disabled", path, "声明 service_port 但关闭 checkport；确认端口冲突不会导致错误服务或启动失败。")
 
     def _has_native_binaries(self) -> bool:
         app_dir = self.root / "app"
@@ -248,7 +294,7 @@ class Validator:
             return
         run_as = defaults.get("run-as")
         if run_as == "root":
-            self.add("high", "privilege.root", path, "应用配置为 root；必须证明无更窄方案，并让长期服务降权。")
+            self.add("blocker", "privilege.root", path, "run-as=root 或长期 root 网络服务不能上架；改用包用户，并用最小附加组/资源声明满足权限。")
         elif run_as != "package":
             self.add("medium", "privilege.run_as", path, "大多数应用应使用 defaults.run-as=package。")
 
@@ -336,6 +382,8 @@ class Validator:
                 self.add("low", "ui.entry_prefix", path, f"入口 ID {entry_id} 建议使用 appname 前缀。")
             if entry.get("type") not in {"iframe", "url"}:
                 self.add("medium", "ui.entry_type_value", path, f"入口 {entry_id} 的 type 应为 iframe 或 url。")
+            if "/cgi/ThirdParty/" in str(entry.get("url", "")) or "index.cgi" in str(entry.get("url", "")):
+                self.add("high", "cgi.obsolete", path, f"入口 {entry_id} 使用已移除的 index.cgi 方案；请迁移到统一网关。")
 
             prefix = entry.get("gatewayPrefix")
             socket = entry.get("gatewaySocket")
@@ -348,6 +396,33 @@ class Validator:
                     self.add("high", "gateway.socket", path, f"入口 {entry_id} 的 gatewaySocket 只应填写 Socket 文件名。")
                 if entry.get("url") != prefix:
                     self.add("medium", "gateway.url_mismatch", path, f"入口 {entry_id} 的 url 通常应与 gatewayPrefix 一致。")
+
+            feature = entry.get("feature")
+            if feature is not None and not isinstance(feature, dict):
+                self.add("high", "ui.feature_type", path, f"入口 {entry_id} 的 feature 必须是对象。")
+            elif isinstance(feature, dict) and "app" in feature:
+                if not isinstance(feature.get("app"), dict):
+                    self.add("high", "ui.feature_app_type", path, f"入口 {entry_id} 的 feature.app 必须是对象。")
+                else:
+                    app_feature = feature["app"]
+                    allowed_values = {
+                        "navigationStyle": {"default", "custom"},
+                        "navigationBarTextStyle": {"auto", "black", "white"},
+                        "statusBarStyle": {"default", "hidden"},
+                        "pageOrientation": {"auto", "portrait", "landscape"},
+                        "desktopMode": {"auto", "true", "false", True, False},
+                        "hideCopyLink": {True, False},
+                    }
+                    for field, allowed in allowed_values.items():
+                        if field in app_feature and app_feature[field] not in allowed:
+                            self.add("high", "ui.feature_app_value", path, f"入口 {entry_id} 的 feature.app.{field} 值非法。")
+                    for field in ("navigationBarBackgroundColor", "backgroundColor"):
+                        value = app_feature.get(field)
+                        if value is not None and value != "auto" and not (
+                            isinstance(value, str) and re.fullmatch(r"[0-9A-Fa-f]{6}", value)
+                        ):
+                            self.add("high", "ui.feature_app_color", path, f"入口 {entry_id} 的 feature.app.{field} 应为 auto 或无 # 的六位 RRGGBB。")
+                    self.add("info", "ui.feature_app_version", path, f"入口 {entry_id} 使用 feature.app；仅飞牛 App 1.36.0+ 生效，需验证旧 App/桌面 Web 回退。")
 
             icon = entry.get("icon")
             if isinstance(icon, str) and "{0}" in icon:
@@ -474,9 +549,8 @@ class Validator:
             if "child_process.exec(" in text or re.search(r"\bos\.system\s*\(", text):
                 self.add("high", "command.shell_exec", path, "发现 shell 字符串执行；确认没有拼接用户输入，优先使用参数数组。")
 
-            if path.name == "index.cgi" and ("REQUEST_URI" in text or "PATH_INFO" in text):
-                if "realpath" not in text and "readlink -f" not in text:
-                    self.add("medium", "cgi.realpath_boundary", path, "CGI 映射请求路径但未发现真实路径边界校验；仅检查 '..' 不足以防符号链接逃逸。")
+            if path.name == "index.cgi":
+                self.add("high", "cgi.obsolete", path, "官方已移除 index.cgi 方案；静态页面和系统域名访问请迁移到统一网关。")
 
         gateway_sources = [text for text in self.text_files.values() if "X-Trim-" in text or "x-trim-" in text.lower()]
         if gateway_sources:

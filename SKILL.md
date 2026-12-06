@@ -1,13 +1,17 @@
 ---
 name: fnos-developer
-version: 1.1.0
-description: 面向飞牛 fnOS 应用开发、打包、签名、生命周期脚本、桌面入口、统一网关、文件授权与开放 API 接入的工程化 Skill。用于新建或改造 .fpk 应用、生成 manifest/config/cmd/wizard/UI 文件、配置开发者证书并对应用包签名、接入 @trimjs/web-app、调用 Unix Socket 后端 API、排查权限和错误码，并执行最小权限与路径安全审查。
+version: 1.2.0
+description: 面向飞牛 fnOS 应用开发、打包、签名、生命周期脚本、桌面与飞牛 App 入口、统一网关、文件授权与开放 API 接入的工程化 Skill。用于新建或改造 .fpk 应用、生成 manifest/config/cmd/wizard/UI 文件、配置开发者证书并对应用包签名、接入 @trimjs/web-app、调用 Unix Socket 后端 API、排查权限和错误码，并执行最小权限与路径安全审查。
 source_docs:
-  - https://developer.fnnas.com/docs/guide/
+  - https://developer.fnnas.com/llms.txt
+  - https://developer.fnnas.com/llms-full.txt
+  - https://developer.fnnas.com/docs/update-log
+  - https://developer.fnnas.com/docs/ai-guide
+  - https://developer.fnnas.com/docs/faq
   - https://developer.fnnas.com/docs/quick-started/app-signing/
   - https://developer.fnnas.com/docs/cli/fnpack/
   - https://developer.fnnas.com/api/overview/
-source_snapshot: 2026-12-03
+source_snapshot: 2026-12-06
 ---
 
 # 飞牛 fnOS 开发 Skill
@@ -21,7 +25,8 @@ source_snapshot: 2026-12-03
 - 创建和打包 `.fpk` 应用。
 - 开发者证书申请、导入与应用包签名。
 - `manifest`、`config/privilege`、`config/resource`、`app/ui/config`、`wizard/*`、`cmd/*`。
-- 静态 CGI、独立端口服务、统一网关、Docker 项目。
+- 独立端口服务、统一网关、Docker 项目；静态页面也通过统一网关提供。
+- 桌面入口与飞牛 App `feature.app` WebUI 容器。
 - 前端 `@trimjs/web-app` JS SDK。
 - 后端通过 Unix Socket 调用开放 API。
 - 应用共享授权、用户个人授权、ACL 检查、路径转换、页面路由和页面交互。
@@ -38,12 +43,13 @@ source_snapshot: 2026-12-03
 - “接入飞牛开放 API、TrimApp、@trimjs/web-app”。
 - “文件授权、目录授权、ACL、语义路径、打开文件管理器”。
 - “统一网关、gatewayPrefix、gatewaySocket、X-Trim-* Header”。
+- “飞牛 App、feature.app、WebUI 容器、导航栏、状态栏、横竖屏”。
 - “fnpack、appcenter-cli、安装失败、Scope/Token/Forbidden/Not Found”。
 - “开发者证书、应用签名、cert、--nosign、上架签名校验”。
 
 ## 首要原则
 
-1. **先分类，再写代码。** 判断是静态 CGI、独立端口、统一网关、Docker，还是仅修改现有包。
+1. **先分类，再写代码。** 判断是独立端口、统一网关、Docker，还是仅修改现有包。官方已移除 `index.cgi` 方案；静态页面和系统域名访问也使用统一网关。
 2. **最小权限。** 默认 `run-as=package`；只声明实际需要的资源、依赖和 `api-scope`。
 3. **用户身份和文件权限分层处理。** 网关登录态不等于业务授权；应用授权路径也不等于所有用户均可访问。
 4. **不硬编码安装路径。** 生命周期脚本和服务代码优先使用 `TRIM_APPDEST`、`TRIM_PKGETC`、`TRIM_PKGVAR`、`TRIM_PKGTMP`、`TRIM_PKGHOME`。
@@ -61,6 +67,7 @@ source_snapshot: 2026-12-03
 - 安全与审查清单：`references/security-review.md`
 - 构建、安装和排错：`references/build-test.md`
 - 开发者证书与 `.fpk` 签名：`references/app-signing.md`
+- 2026-12 文档变更、常见问题与 AI 取证：`references/current-updates.md`
 
 用户提供现有项目时，优先检查实际文件，不要从零重写。先执行：
 
@@ -72,20 +79,16 @@ python scripts/validate_fnos_project.py /path/to/project
 
 ## 任务分类
 
-### A. 静态或极轻量页面
+### A. 统一网关
 
-选择 `index.cgi`，条件通常是：
+优先选择统一网关，尤其在以下场景：
 
-- 主要提供静态 HTML/CSS/JS。
-- 无 WebSocket。
-- 无常驻后台服务、流式响应、长耗时接口或高流量 API。
-- 希望沿用当前 fnOS 访问域名和 NAS 登录态。
+- 静态页面需要使用 fnOS 当前域名。
+- 需要 NAS 会话校验及 `X-Trim-Userid`、`X-Trim-Isadmin`、`X-Trim-Username`。
+- 需要常驻服务、API、长连接或 WebSocket。
+- 希望授权回调页与应用页面同域。
 
-入口通常为：
-
-```text
-/cgi/ThirdParty/{appname}/index.cgi/
-```
+公开路径使用 `/app/{appname}` 或其稳定子路径；服务监听安装目录中的 Unix Socket。官方已在 2026-12-02 移除 `index.cgi` 方案，不再新建 CGI 入口或模板。
 
 ### B. 独立端口服务
 
@@ -95,20 +98,9 @@ python scripts/validate_fnos_project.py /path/to/project
 - 不需要复用 NAS 登录态或网关用户上下文。
 - 可以接受独立端口和相应网络暴露面。
 
-需要明确 `service_port`、端口冲突处理和访问控制。
+需要明确 `service_port`、端口冲突处理和应用自身鉴权。独立端口不得成为绕过统一网关登录态的后门。
 
-### C. 统一网关
-
-选择统一网关，条件通常是：
-
-- 需要复用 fnOS 当前域名。
-- 需要 NAS 会话校验及 `X-Trim-Userid`、`X-Trim-Isadmin`、`X-Trim-Username`。
-- 需要常驻服务、API、长连接或 WebSocket。
-- 希望授权回调页与应用页面同域。
-
-公开路径使用 `/app/{appname}` 或其稳定子路径；服务监听安装目录中的 Unix Socket。
-
-### D. Docker 项目
+### C. Docker 项目
 
 选择 Docker 模板，条件通常是：
 
@@ -116,7 +108,7 @@ python scripts/validate_fnos_project.py /path/to/project
 - 依赖数据库、缓存或受控容器运行环境。
 - 已有 Docker Compose 方案，且能处理挂载、权限、升级和数据持久化。
 
-不要因为“部署方便”默认使用 Docker；先评估镜像架构、离线依赖、体积、数据目录和升级策略。
+不要因为“部署方便”默认使用 Docker；先评估镜像架构、离线依赖、体积、数据目录和升级策略。非 root 容器访问 GPU 时，除宿主包用户的 `join-groups` 外，还必须把设备及对应组权限传入容器。
 
 ## 最少必要信息
 
@@ -124,7 +116,7 @@ python scripts/validate_fnos_project.py /path/to/project
 
 - `appname`、显示名称、版本。
 - 目标架构：`x86`、`arm` 或真正无原生依赖时的 `all`。
-- 静态 CGI、端口服务、统一网关或 Docker。
+- 独立端口、统一网关或 Docker（静态页面也走统一网关）。
 - 运行时及版本依赖。
 - 是否需要桌面入口、文件打开入口、管理员专用入口。
 - 是否访问用户文件；属于管理员共享授权还是按用户授权。
@@ -173,8 +165,8 @@ python scripts/validate_fnos_project.py /path/to/project
 - `manifest` 是根目录无扩展名的键值文件，不是 JSON。
 - 必须保持 `appname` 稳定；不要在升级中随意改名。
 - 第三方应用使用 `source=thirdparty`。
-- 仅在无架构相关二进制和依赖时使用 `platform=all`。
-- `os_min_version` 依据真实用到的能力及测试结果设置。
+- 仅在无架构相关二进制和依赖时使用 `platform=all`；原生包或 Docker 镜像含单一架构时分别打 `x86`/`arm` 包。
+- 多端口或 `service_port=${wizard_port}` 需要 fnOS `1.2.1200`，并设置 `os_min_version=1.2.1200`；多个端口用英文逗号分隔。
 - 静态应用可用 `ctl_stop=false`；服务应用通常保留运行控制。
 - 使用 JS SDK 时设置 `micro_app=true`。
 - 依赖用 `install_dep_apps`，只声明直接依赖；多个依赖的准备顺序按官方规则处理。
@@ -193,7 +185,7 @@ python scripts/validate_fnos_project.py /path/to/project
 }
 ```
 
-只有特定硬件资源确实由系统组控制时才添加 `join-groups`。Root 模式必须解释原因，并尽早降权启动长期服务。
+只有特定硬件资源确实由系统组控制时才添加 `join-groups`，例如按设备实际权限加入 `video`/`render`。禁止通过 `chmod 777` 或特权容器绕过设备权限。`run-as=root` 或长期以 root 对外服务的应用不能上架；特权准备后必须在服务接收请求前降权。
 
 `config/resource` 只放实际使用项，例如：
 
@@ -211,17 +203,21 @@ python scripts/validate_fnos_project.py /path/to/project
 - 桌面窗口：`type=iframe`
 - 需要完整浏览器能力：`type=url`
 - 管理员入口：通常 `allUsers=false` 且 `control.accessPerm=readonly`
-- 文件入口：只声明真实支持的 `fileTypes`，并把 `path` 查询参数视为用户输入
+- 文件入口：只声明真实支持的 `fileTypes`，并把 `path` 查询参数视为用户输入；配合 `trim.file.userAccess` 时系统会自动授权所打开文件，但仍须校验 ACL 与路径边界
 - 统一网关：由 `gatewayPrefix` 和 `gatewaySocket` 决定路由，`protocol`/`port` 不参与
+- 飞牛 App `1.36.0+` 可用 `feature.app` 配导航栏、状态栏、背景、横竖屏及右上角菜单；旧 App/桌面 Web 会忽略这些字段，必须有默认样式回退
+- `navigationStyle=custom` 时应用自己绘制顶栏；颜色必须是无 `#` 的六位 `RRGGBB`
 
 ### 6. 生成生命周期脚本
 
-`cmd/main` 至少正确处理：
+Native 服务的 `cmd/main` 至少正确处理：
 
-- `start`：启动并避免重复实例。
+- `start`：启动并避免重复实例；在合理超时内确认端口/Socket/健康检查真正就绪，不能只看 PID。
 - `stop`：优雅停止，清理 PID/Socket。
 - `status`：运行返回 `0`，未运行返回 `3`。
 - 未知参数返回 `1`。
+
+Docker 项目由 fnOS 按 `docker-project` 管理容器 start/stop；`cmd/main` 的 start/stop 通常无需额外操作，但 `status` 仍须准确检查代表服务可用性的容器。不要把 Native 模板原样套到 Docker。
 
 安装、升级、配置脚本应可重复执行。用户可见失败信息先写入 `TRIM_TEMP_LOGFILE`，再以非零状态退出。
 
@@ -393,7 +389,9 @@ appcenter-cli install-fpk myapp.fpk --env config.env
 10. 文件操作是否同时满足授权范围、ACL 和路径边界。
 11. 升级/卸载是否保护用户数据。
 12. 构建、安装和回归步骤是否完整。
-13. 提交包是否使用有效开发者证书签名，是否误用了 `--nosign`。
+13. 是否仍使用官方已移除的 `index.cgi` 或 `/cgi/ThirdParty/` 入口。
+14. 多端口/向导端口、`TRIM_SYS_TIMEZONE` 是否设置 `os_min_version>=1.2.1200`。
+15. 提交包是否使用有效开发者证书签名，是否误用了 `--nosign`。
 
 问题按严重度输出：
 
@@ -430,6 +428,10 @@ appcenter-cli install-fpk myapp.fpk --env config.env
 - 不使用 `..` 检查作为唯一的路径安全措施；还应标准化并验证最终路径位于允许根目录内。
 - 不在页面加载、定时器或无用户手势的异步回调中自动弹出授权窗口。
 - 不声明全部 Scope 以“省事”。
+- 不新建或推荐官方已移除的 `index.cgi` / `/cgi/ThirdParty/` 方案；静态页面也走统一网关。
+- 不把 `run-as=root` 或长期 root 网络服务作为可上架方案。
+- 不用 `startsWith('/vol')`、单纯 `..` 检查或 inode 永久 ID 代替真实路径边界、ACL 和稳定身份设计。
+- 不用 `chmod 777` 或特权容器绕过 GPU/设备权限。
 - 不声称启发式校验脚本等同于官方构建和设备测试。
 - 不把 `developer.key` 私钥放进应用项目、代码仓库或 `.fpk`，不上传私钥。
 - 不使用 `fnpack build --nosign` 生成的包提交上架。
@@ -437,7 +439,11 @@ appcenter-cli install-fpk myapp.fpk --env config.env
 
 ## 官方资料
 
-- 开发指南：https://developer.fnnas.com/docs/guide/
+- 文档索引：https://developer.fnnas.com/llms.txt
+- 全量文档：https://developer.fnnas.com/llms-full.txt
+- 更新日志：https://developer.fnnas.com/docs/update-log
+- 常见问题：https://developer.fnnas.com/docs/faq
+- AI 辅助开发：https://developer.fnnas.com/docs/ai-guide
 - 应用签名：https://developer.fnnas.com/docs/quick-started/app-signing/
 - fnpack：https://developer.fnnas.com/docs/cli/fnpack/
 - 开放 API：https://developer.fnnas.com/api/overview/

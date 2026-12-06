@@ -7,14 +7,14 @@
 - https://developer.fnnas.com/docs/quick-started/app-signing/
 - https://developer.fnnas.com/docs/cli/fnpack/
 
-资料快照日期：2026-12-03。
+资料快照日期：2026-12-06。
 
 ## 1. 适用范围
 
 - 首次上架和版本更新提交的 `.fpk` 必须使用当前开发者的有效证书签名。
 - 本地调试可用 `fnpack build --nosign` 跳过签名；这类包不能提交上架。
 - 支持签名校验的系统在手动安装时会联网校验签名证书，提示与排查见第 7 节。
-- `fnpack` V1.3.3 起支持打包时签名；更早版本不一定支持 `cert` 与 `--key/--cert`，以帮助信息为准。
+- `fnpack` V1.3.3 起支持打包时签名；当前官方文档版本为 V1.3.4。更早版本不一定支持 `cert` 与 `--key/--cert`，以帮助信息为准。
 
 ## 2. 准备工具与账号
 
