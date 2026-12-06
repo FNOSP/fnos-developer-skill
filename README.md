@@ -3,9 +3,11 @@
 这是一个面向大模型的飞牛 fnOS 开发 Skill，资料依据：
 
 - https://developer.fnnas.com/docs/guide/
+- https://developer.fnnas.com/docs/quick-started/app-signing/
+- https://developer.fnnas.com/docs/cli/fnpack/
 - https://developer.fnnas.com/api/overview/
 
-资料快照日期：2026-08-06。
+资料快照日期：2026-12-03。
 
 ## 目录
 
@@ -17,7 +19,8 @@ fnos-developer-skill/
 │   ├── package-model.md
 │   ├── open-api.md
 │   ├── security-review.md
-│   └── build-test.md
+│   ├── build-test.md
+│   └── app-signing.md
 ├── templates/
 │   ├── node-trim-api-client.mjs
 │   ├── frontend-auth-flow.ts
@@ -60,6 +63,7 @@ fnpack build --directory /path/to/fnos-project
 飞牛开放平台仍可能新增能力或调整版本要求。更新本 Skill 时，优先核对官方文档中的：
 
 - `fnpack`/`appcenter-cli` 当前版本与命令。
+- 开发者证书申请、导入和应用包签名流程。
 - `manifest`、资源和向导字段。
 - 开放 API 方法、Scope、最低系统版本与宿主 App 版本。
 - 错误码和上架流程。
