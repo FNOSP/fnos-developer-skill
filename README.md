@@ -2,12 +2,16 @@
 
 这是一个面向大模型的飞牛 fnOS 开发 Skill，资料依据：
 
-- https://developer.fnnas.com/docs/guide/
+- https://developer.fnnas.com/llms.txt
+- https://developer.fnnas.com/llms-full.txt
+- https://developer.fnnas.com/docs/update-log
+- https://developer.fnnas.com/docs/ai-guide
+- https://developer.fnnas.com/docs/faq
 - https://developer.fnnas.com/docs/quick-started/app-signing/
 - https://developer.fnnas.com/docs/cli/fnpack/
 - https://developer.fnnas.com/api/overview/
 
-资料快照日期：2026-12-03。
+资料快照日期：2026-12-06。
 
 ## 目录
 
@@ -20,7 +24,8 @@ fnos-developer-skill/
 │   ├── open-api.md
 │   ├── security-review.md
 │   ├── build-test.md
-│   └── app-signing.md
+│   ├── app-signing.md
+│   └── current-updates.md
 ├── templates/
 │   ├── node-trim-api-client.mjs
 │   ├── frontend-auth-flow.ts
@@ -29,7 +34,7 @@ fnos-developer-skill/
 │   ├── privilege.package.json
 │   ├── resource.user-files.json
 │   ├── ui.gateway.json
-│   └── ui.cgi.json
+│   └── ui.gateway-mobile.json
 └── scripts/
     └── validate_fnos_project.py
 ```
@@ -60,7 +65,11 @@ fnpack build --directory /path/to/fnos-project
 
 ## 更新
 
-飞牛开放平台仍可能新增能力或调整版本要求。更新本 Skill 时，优先核对官方文档中的：
+飞牛开放平台仍可能新增能力或调整版本要求。更新本 Skill 时：
+
+1. 先看 `https://developer.fnnas.com/docs/update-log`。
+2. 用 `https://developer.fnnas.com/llms.txt` 定位页面，需要全量上下文时读 `llms-full.txt`。
+3. 再核对：
 
 - `fnpack`/`appcenter-cli` 当前版本与命令。
 - 开发者证书申请、导入和应用包签名流程。

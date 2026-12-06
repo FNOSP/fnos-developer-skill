@@ -1,4 +1,6 @@
 #!/bin/bash
+# Native service template. Docker projects are started/stopped by fnOS and should
+# implement container-aware status instead of copying this process lifecycle.
 set -u
 
 APP_BIN="${TRIM_APPDEST}/server/myapp"
@@ -35,12 +37,26 @@ start_app() {
   pid=$!
   echo "$pid" > "$PID_FILE"
 
-  sleep 1
-  if ! kill -0 "$pid" 2>/dev/null; then
-    rm -f "$PID_FILE" "$SOCKET_FILE"
-    echo "Application service failed to start. Check the application log." > "$TRIM_TEMP_LOGFILE"
-    return 1
-  fi
+  # PID survival is not readiness. Wait for the gateway Socket (replace this
+  # probe with an application-specific health check when needed).
+  count=0
+  while [ "$count" -lt 20 ]; do
+    if ! kill -0 "$pid" 2>/dev/null; then
+      break
+    fi
+    if [ -S "$SOCKET_FILE" ]; then
+      # The fnOS gateway worker must be able to connect to this Unix Socket.
+      chmod 0666 "$SOCKET_FILE"
+      return 0
+    fi
+    sleep 1
+    count=$((count + 1))
+  done
+
+  kill "$pid" 2>/dev/null || true
+  rm -f "$PID_FILE" "$SOCKET_FILE"
+  echo "Application service did not become ready. Check the application log and Socket permissions." > "$TRIM_TEMP_LOGFILE"
+  return 1
 }
 
 stop_app() {
