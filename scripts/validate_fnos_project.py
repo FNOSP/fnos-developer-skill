@@ -17,6 +17,7 @@ import sys
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Iterable
+from urllib.parse import urlsplit
 
 SEVERITY_RANK = {"blocker": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
 KNOWN_SCOPES = {
@@ -32,6 +33,7 @@ TEXT_SUFFIXES = {
     ".yaml", ".yml", ".toml", ".ini", ".conf", ".cgi", ".md",
 }
 MAX_SCAN_BYTES = 2 * 1024 * 1024
+WIZARD_NAMES = ("install", "upgrade", "uninstall", "config")
 
 
 def version_tuple(value: str) -> tuple[int, ...]:
@@ -64,7 +66,8 @@ class Validator:
         self.manifest: dict[str, str] = {}
         self.privilege: dict[str, Any] = {}
         self.resource: dict[str, Any] = {}
-        self.ui_config: dict[str, Any] = {}
+        self.ui_config: dict[str, Any] | None = None
+        self.startup_port_fields: set[str] = set()
         self.text_files: dict[Path, str] = {}
 
     def add(self, severity: str, code: str, path: Path | str, message: str) -> None:
@@ -86,6 +89,7 @@ class Validator:
         self._check_required_structure()
         self._check_manifest()
         self._check_json_configs()
+        self._check_service_ports_and_timezone()
         self._check_privilege()
         self._check_resource_and_scopes()
         self._check_ui_config()
@@ -186,9 +190,8 @@ class Validator:
         if platform == "all" and self._has_native_binaries():
             self.add("high", "manifest.platform_all_native", path, "发现疑似原生二进制，但 platform=all；请按目标架构构建并声明。")
 
-        desktop_uidir = self.manifest.get("desktop_uidir")
-        if desktop_uidir:
-            ui_dir = self.root / "app" / desktop_uidir
+        if self.manifest.get("desktop_uidir") or self.manifest.get("desktop_applaunchname"):
+            ui_dir = self._ui_directory()
             if not ui_dir.is_dir():
                 self.add("blocker", "manifest.desktop_uidir_missing", ui_dir, "manifest 声明的 desktop_uidir 目录不存在。")
             elif not (ui_dir / "config").is_file():
@@ -198,34 +201,53 @@ class Validator:
         if ctl_stop != "false" and not (self.root / "cmd" / "main").is_file():
             self.add("high", "manifest.ctl_without_main", path, "应用保留运行控制，但缺少 cmd/main。")
 
+    def _ui_directory(self) -> Path:
+        return self.root / "app" / (self.manifest.get("desktop_uidir") or "ui")
+
+    def _check_service_ports_and_timezone(self) -> None:
+        manifest_path = self.root / "manifest"
         service_port = self.manifest.get("service_port", "")
-        os_min = self.manifest.get("os_min_version", "")
-        uses_new_port_syntax = "," in service_port or "${" in service_port
         for variable in re.findall(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}", service_port):
-            declared = any(
-                re.search(rf'"field"\s*:\s*"{re.escape(variable)}"', source)
-                for source_path, source in self.text_files.items()
-                if source_path.parent == self.root / "wizard"
-            )
-            if not declared:
-                self.add("high", "manifest.service_port_wizard_missing", path, f"service_port 引用向导变量 {variable}，但 wizard/* 未声明对应 field。")
+            if variable not in self.startup_port_fields:
+                self.add(
+                    "high", "manifest.service_port_wizard_missing", manifest_path,
+                    f"service_port 引用向导变量 {variable}，但安装、升级和配置向导均未声明对应输入项。",
+                )
+        if service_port and self.manifest.get("checkport", "true").lower() == "false":
+            self.add("medium", "manifest.checkport_disabled", manifest_path, "声明 service_port 但关闭 checkport；确认端口冲突不会导致错误服务或启动失败。")
+
+        if not version_before(self.manifest.get("os_min_version", ""), "1.2.1200"):
+            return
+
+        uses_new_port_syntax = "," in service_port or "${" in service_port
+        timezone_sources = {
+            path: content for path, content in self.text_files.items()
+            if "TRIM_SYS_TIMEZONE" in content and path.suffix.lower() != ".md"
+        }
+        # Only treat an unescaped Compose substitution without a fallback as
+        # a confirmed requirement. Other source mentions need manual review.
         uses_timezone = any(
-            "TRIM_SYS_TIMEZONE" in source
-            for source_path, source in self.text_files.items()
-            if source_path.suffix.lower() != ".md"
+            re.search(r"(?<!\$)\$\{TRIM_SYS_TIMEZONE\}(?!\w)", line.split(" #", 1)[0])
+            for path, content in timezone_sources.items()
+            if path.name in {"compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml"}
+            for line in content.splitlines()
+            if not line.lstrip().startswith("#")
         )
-        if (uses_new_port_syntax or uses_timezone) and version_before(os_min, "1.2.1200"):
-            features = []
-            if uses_new_port_syntax:
-                features.append("多端口/向导端口")
-            if uses_timezone:
-                features.append("TRIM_SYS_TIMEZONE")
+        features = []
+        if uses_new_port_syntax:
+            features.append("多端口/向导端口")
+        if uses_timezone:
+            features.append("TRIM_SYS_TIMEZONE")
+        if features:
             self.add(
-                "high", "manifest.min_version_1200", path,
+                "high", "manifest.min_version_1200", manifest_path,
                 f"使用 {'、'.join(features)}，必须设置 os_min_version>=1.2.1200。",
             )
-        if service_port and self.manifest.get("checkport", "true").lower() == "false":
-            self.add("medium", "manifest.checkport_disabled", path, "声明 service_port 但关闭 checkport；确认端口冲突不会导致错误服务或启动失败。")
+        if timezone_sources and not uses_timezone:
+            self.add(
+                "medium", "manifest.timezone_version_review", manifest_path,
+                "发现 TRIM_SYS_TIMEZONE，请确认运行时使用该变量时已提供旧系统回退，或设置 os_min_version>=1.2.1200。",
+            )
 
     def _has_native_binaries(self) -> bool:
         app_dir = self.root / "app"
@@ -267,22 +289,32 @@ class Validator:
         elif resource is not None:
             self.add("blocker", "resource.not_object", resource_path, "config/resource 顶层必须是 JSON 对象。")
 
-        desktop_uidir = self.manifest.get("desktop_uidir")
-        if desktop_uidir:
-            ui_path = self.root / "app" / desktop_uidir / "config"
-            ui = self._load_json(ui_path, severity="high")
-            if isinstance(ui, dict):
-                self.ui_config = ui
-            elif ui is not None:
-                self.add("high", "ui.not_object", ui_path, "app UI config 顶层必须是 JSON 对象。")
+        ui_path = self._ui_directory() / "config"
+        ui = self._load_json(ui_path, severity="high")
+        if isinstance(ui, dict):
+            self.ui_config = ui
+        elif ui is not None:
+            self.add("high", "ui.not_object", ui_path, "app UI config 顶层必须是 JSON 对象。")
 
-        for wizard_name in ("install", "upgrade", "uninstall", "config"):
+        for wizard_name in WIZARD_NAMES:
             path = self.root / "wizard" / wizard_name
-            if not path.is_file():
-                continue
             value = self._load_json(path, severity="high")
-            if value is not None and not isinstance(value, list):
+            if isinstance(value, list):
+                if wizard_name != "uninstall":
+                    self._collect_startup_port_fields(value)
+            elif value is not None:
                 self.add("high", "wizard.not_array", path, "向导文件顶层必须是步骤数组。")
+
+    def _collect_startup_port_fields(self, steps: list[Any]) -> None:
+        for step in steps:
+            if not isinstance(step, dict) or not isinstance(step.get("items"), list):
+                continue
+            for item in step["items"]:
+                if not isinstance(item, dict):
+                    continue
+                field, input_type = item.get("field"), item.get("type")
+                if isinstance(field, str) and isinstance(input_type, str) and input_type != "tips":
+                    self.startup_port_fields.add(field)
 
     def _check_privilege(self) -> None:
         if not self.privilege:
@@ -360,10 +392,9 @@ class Validator:
                             self.add("high", "docker.compose_missing", compose_dir / "docker-compose.yaml", "docker-project 指向目录缺少 docker-compose.yaml。")
 
     def _check_ui_config(self) -> None:
-        if not self.ui_config:
+        if self.ui_config is None:
             return
-        desktop_uidir = self.manifest.get("desktop_uidir", "ui")
-        path = self.root / "app" / desktop_uidir / "config"
+        path = self._ui_directory() / "config"
         urls = self.ui_config.get(".url")
         if not isinstance(urls, dict) or not urls:
             self.add("high", "ui.urls_missing", path, "入口配置缺少非空 .url 对象。")
@@ -380,10 +411,17 @@ class Validator:
                 continue
             if appname and not str(entry_id).lower().startswith(appname.lower()):
                 self.add("low", "ui.entry_prefix", path, f"入口 ID {entry_id} 建议使用 appname 前缀。")
-            if entry.get("type") not in {"iframe", "url"}:
+            if entry.get("type") not in ("iframe", "url"):
                 self.add("medium", "ui.entry_type_value", path, f"入口 {entry_id} 的 type 应为 iframe 或 url。")
-            if "/cgi/ThirdParty/" in str(entry.get("url", "")) or "index.cgi" in str(entry.get("url", "")):
-                self.add("high", "cgi.obsolete", path, f"入口 {entry_id} 使用已移除的 index.cgi 方案；请迁移到统一网关。")
+            url = entry.get("url")
+            if isinstance(url, str):
+                try:
+                    url_path = urlsplit(url).path
+                except ValueError:
+                    self.add("high", "ui.url_invalid", path, f"入口 {entry_id} 的 url 无法解析。")
+                else:
+                    if url_path.startswith("/cgi/ThirdParty/"):
+                        self.add("high", "cgi.obsolete", path, f"入口 {entry_id} 使用已移除的 index.cgi 方案；请迁移到统一网关。")
 
             prefix = entry.get("gatewayPrefix")
             socket = entry.get("gatewaySocket")
@@ -397,37 +435,13 @@ class Validator:
                 if entry.get("url") != prefix:
                     self.add("medium", "gateway.url_mismatch", path, f"入口 {entry_id} 的 url 通常应与 gatewayPrefix 一致。")
 
-            feature = entry.get("feature")
-            if feature is not None and not isinstance(feature, dict):
-                self.add("high", "ui.feature_type", path, f"入口 {entry_id} 的 feature 必须是对象。")
-            elif isinstance(feature, dict) and "app" in feature:
-                if not isinstance(feature.get("app"), dict):
-                    self.add("high", "ui.feature_app_type", path, f"入口 {entry_id} 的 feature.app 必须是对象。")
-                else:
-                    app_feature = feature["app"]
-                    allowed_values = {
-                        "navigationStyle": {"default", "custom"},
-                        "navigationBarTextStyle": {"auto", "black", "white"},
-                        "statusBarStyle": {"default", "hidden"},
-                        "pageOrientation": {"auto", "portrait", "landscape"},
-                        "desktopMode": {"auto", "true", "false", True, False},
-                        "hideCopyLink": {True, False},
-                    }
-                    for field, allowed in allowed_values.items():
-                        if field in app_feature and app_feature[field] not in allowed:
-                            self.add("high", "ui.feature_app_value", path, f"入口 {entry_id} 的 feature.app.{field} 值非法。")
-                    for field in ("navigationBarBackgroundColor", "backgroundColor"):
-                        value = app_feature.get(field)
-                        if value is not None and value != "auto" and not (
-                            isinstance(value, str) and re.fullmatch(r"[0-9A-Fa-f]{6}", value)
-                        ):
-                            self.add("high", "ui.feature_app_color", path, f"入口 {entry_id} 的 feature.app.{field} 应为 auto 或无 # 的六位 RRGGBB。")
-                    self.add("info", "ui.feature_app_version", path, f"入口 {entry_id} 使用 feature.app；仅飞牛 App 1.36.0+ 生效，需验证旧 App/桌面 Web 回退。")
+            if "feature" in entry:
+                self._check_app_feature(path, entry_id, entry["feature"])
 
             icon = entry.get("icon")
             if isinstance(icon, str) and "{0}" in icon:
                 for size in (64, 256):
-                    icon_path = self.root / "app" / desktop_uidir / icon.replace("{0}", str(size))
+                    icon_path = path.parent / icon.replace("{0}", str(size))
                     if not icon_path.is_file():
                         self.add("medium", "ui.icon_missing", icon_path, f"入口 {entry_id} 引用的 {size}px 图标不存在。")
 
@@ -436,6 +450,42 @@ class Validator:
                 isinstance(file_types, list) and all(isinstance(v, str) and v for v in file_types)
             ):
                 self.add("high", "ui.file_types", path, f"入口 {entry_id} 的 fileTypes 应为非空字符串数组。")
+
+    def _check_app_feature(self, path: Path, entry_id: str, feature: Any) -> None:
+        if not isinstance(feature, dict):
+            self.add("high", "ui.feature_type", path, f"入口 {entry_id} 的 feature 必须是对象。")
+            return
+        if "app" not in feature:
+            return
+        app = feature["app"]
+        if not isinstance(app, dict):
+            self.add("high", "ui.feature_app_type", path, f"入口 {entry_id} 的 feature.app 必须是对象。")
+            return
+
+        allowed_strings = {
+            "navigationStyle": {"default", "custom"},
+            "navigationBarTextStyle": {"auto", "black", "white"},
+            "statusBarStyle": {"default", "hidden"},
+            "pageOrientation": {"auto", "portrait", "landscape"},
+            "desktopMode": {"auto", "true", "false"},
+        }
+        for field, allowed in allowed_strings.items():
+            if field not in app:
+                continue
+            value = app[field]
+            if field == "desktopMode" and isinstance(value, bool):
+                continue
+            if not isinstance(value, str) or value not in allowed:
+                self.add("high", "ui.feature_app_value", path, f"入口 {entry_id} 的 feature.app.{field} 值非法。")
+        if "hideCopyLink" in app and not isinstance(app["hideCopyLink"], bool):
+            self.add("high", "ui.feature_app_value", path, f"入口 {entry_id} 的 feature.app.hideCopyLink 必须是布尔值。")
+        for field in ("navigationBarBackgroundColor", "backgroundColor"):
+            if field in app and not (
+                isinstance(app[field], str) and re.fullmatch(r"auto|[0-9A-Fa-f]{6}", app[field])
+            ):
+                self.add("high", "ui.feature_app_color", path, f"入口 {entry_id} 的 feature.app.{field} 应为 auto 或无 # 的六位 RRGGBB。")
+
+        self.add("info", "ui.feature_app_version", path, f"入口 {entry_id} 使用 feature.app；仅飞牛 App 1.36.0+ 生效，需验证旧 App/桌面 Web 回退。")
 
     def _check_lifecycle_scripts(self) -> None:
         cmd_dir = self.root / "cmd"
@@ -549,7 +599,7 @@ class Validator:
             if "child_process.exec(" in text or re.search(r"\bos\.system\s*\(", text):
                 self.add("high", "command.shell_exec", path, "发现 shell 字符串执行；确认没有拼接用户输入，优先使用参数数组。")
 
-            if path.name == "index.cgi":
+            if path == self._ui_directory() / "index.cgi" or path == self.root / "app" / "index.cgi":
                 self.add("high", "cgi.obsolete", path, "官方已移除 index.cgi 方案；静态页面和系统域名访问请迁移到统一网关。")
 
         gateway_sources = [text for text in self.text_files.values() if "X-Trim-" in text or "x-trim-" in text.lower()]
