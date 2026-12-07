@@ -150,7 +150,7 @@ cd /path/to/project && fnpack build --nosign
 - 依赖缺失时失败并写 `TRIM_TEMP_LOGFILE`。
 - 端口占用/Socket 创建失败时清晰报错。
 - 多端口逐一制造冲突，任一冲突均阻止启动；向导端口值实际参与检查。
-- Native 服务在超时内通过健康检查/Socket 监听确认就绪，不能只凭 PID。
+- Native 服务须在超时内通过健康检查确认就绪。使用 `templates/cmd-main.sh` 时，确认目标运行环境提供 `curl` 和 `flock`，并把 `HEALTH_PATH` 改为应用实际的健康检查路径。
 - Docker 项目由系统管理容器 start/stop，`cmd/main status` 检查代表服务可用性的容器。
 
 ### status
