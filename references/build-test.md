@@ -32,7 +32,15 @@ fnpack cert status
 - `wizard/`
 - 声明 `desktop_uidir` 时对应目录存在
 
-官方工具下载版本会变化，下载前查看最新官方页面。
+官方当前文档版本为 `fnpack 1.3.4`（签名能力从 1.3.3 开始）。下载文件名：
+
+- `fnpack-1.3.4-windows-amd64`
+- `fnpack-1.3.4-linux-amd64`
+- `fnpack-1.3.4-linux-arm`（aarch64）
+- `fnpack-1.3.4-darwin-amd64`
+- `fnpack-1.3.4-darwin-arm64`
+
+下载前仍应查看最新官方页面。macOS 首次运行先 `chmod +x ./fnpack` 并执行 `./fnpack --help`；若 Gatekeeper 拦截或显示 `killed`，确认文件来自官方链接后，到“系统设置 → 隐私与安全性”选择“仍要打开”，再重试。执行权限与 Gatekeeper 放行是两件事，也与 `.fpk` 应用包签名无关；不要关闭系统整体安全检查。
 
 提交上架的应用包必须使用有效开发者证书签名；`--nosign` 只用于本地调试。证书准备、导入和排查见 `references/app-signing.md`。
 
@@ -51,7 +59,7 @@ appcenter-cli start myapp
 appcenter-cli stop myapp
 ```
 
-手动交互测试优先使用应用中心界面；重复安装、CI 或脚本化测试使用 CLI。应用中心手动安装会联网校验签名证书；`appcenter-cli` 不提供相同的确认交互。
+手动交互测试优先使用应用中心界面；重复安装、CI 或脚本化测试使用 CLI。`install-local` 会从当前项目目录本地打包并安装。含账号、密码、Token 的 `config.env` 不得进仓库。应用中心手动安装会联网校验签名证书；`appcenter-cli` 不提供相同的确认交互。
 
 ## 2. 本地预检
 
@@ -86,21 +94,17 @@ cd /path/to/project && fnpack build --nosign
 7. 检查 `etc`、`var`、`tmp`、`home`、共享目录的数据落点。
 8. 停止、启动、重启设备后复测。
 
-静态 CGI：
-
-- URL 是否为 `/cgi/ThirdParty/{appname}/index.cgi/`。
-- `index.cgi` 是否可执行。
-- 静态文件是否安装到预期 `target` 子目录。
-- 404、非法路径和 MIME 是否正确。
-
-统一网关：
+统一网关（包括静态页面）：
 
 - `gatewayPrefix` 是否注册。
-- 服务是否在 `TRIM_APPDEST/{gatewaySocket}` 监听。
+- 服务是否在 `TRIM_APPDEST/{gatewaySocket}` 监听，Socket 权限是否允许网关连接。
 - 陈旧 Socket 是否清理。
 - 页面和 API 是否在统一前缀下。
 - WebSocket 是否能升级连接。
 - 网关 Header 是否存在，普通用户与管理员行为是否不同。
+- Native `start` 是否在合理超时内确认端口/Socket/健康检查真正就绪，而不只检查 PID。
+
+官方已移除 `index.cgi` 方案；检测到 `/cgi/ThirdParty/` 或 `index.cgi` 时迁移到统一网关，不再按 CGI 验收。
 
 ## 4. 权限测试
 
@@ -114,6 +118,8 @@ cd /path/to/project && fnpack build --nosign
 - 撤销授权后应用刷新状态并拒绝访问。
 - 路径不存在、符号链接逃逸、`..`、编码变体均被拒绝。
 - 客户端伪造 UID/管理员标记无效。
+- 同时存在独立端口与网关时，直接访问原始端口不能绕过认证。
+- `/volume-fake`、目录前缀伪装、双重解码和校验后替换符号链接均被拒绝。
 
 ## 5. 开放 API 测试
 
@@ -143,6 +149,9 @@ cd /path/to/project && fnpack build --nosign
 - 重复启动不产生多个实例。
 - 依赖缺失时失败并写 `TRIM_TEMP_LOGFILE`。
 - 端口占用/Socket 创建失败时清晰报错。
+- 多端口逐一制造冲突，任一冲突均阻止启动；向导端口值实际参与检查。
+- Native 服务须在超时内通过健康检查确认就绪。使用 `templates/cmd-main.sh` 时，确认目标运行环境提供 `curl` 和 `flock`，并把 `HEALTH_PATH` 改为应用实际的健康检查路径。
+- Docker 项目由系统管理容器 start/stop，`cmd/main status` 检查代表服务可用性的容器。
 
 ### status
 
@@ -188,7 +197,7 @@ cd /path/to/project && fnpack build --nosign
 ### 桌面入口打不开
 
 - 入口 ID/URL 与 `manifest.desktop_applaunchname` 是否一致。
-- CGI 的应用名大小写与安装路径是否一致。
+- 是否仍使用已移除的 `/cgi/ThirdParty/` / `index.cgi`；若是则迁移统一网关。
 - 端口是否监听，协议是否正确。
 - 网关 Socket 是否存在且服务正在监听。
 - 入口 `allUsers` 与当前用户是否匹配。
@@ -237,6 +246,13 @@ cd /path/to/project && fnpack build --nosign
 - 初始化是否先调用 `getPlatformConfig`。
 - 移动 App 内嵌页和独立浏览器不支持 `$on`，需要降级策略。
 
+### 飞牛 App WebUI 容器异常
+
+- `feature.app` 仅飞牛 App `1.36.0+` 生效；桌面 Web/旧 App 忽略它是正常回退。
+- 颜色只能是 `auto` 或无 `#` 的六位 `RRGGBB`。
+- `navigationStyle=custom` 时应用须自行绘制顶栏，并在旧 App 原生顶栏仍显示时保持可用。
+- 分别验证手机横/竖屏、平板自适应、桌面模式菜单和复制链接菜单。
+
 ### 安装或上传报签名问题
 
 - 手动安装提示“未经验证应用”：包缺少可信签名，通常是用了 `fnpack build --nosign`。
@@ -250,8 +266,8 @@ cd /path/to/project && fnpack build --nosign
 
 至少覆盖：
 
-- 计划支持的 fnOS 版本。
-- x86/ARM 中实际声明的平台。
+- 计划支持的 fnOS 版本；使用多端口/向导端口或 `TRIM_SYS_TIMEZONE` 时至少测试 `1.2.1200`。
+- x86/ARM 中实际声明的平台；`platform=all` 在两种架构分别安装运行。
 - 管理员与普通用户。
 - 浅色/暗色、支持的界面语言。
 - 首次安装、覆盖升级、卸载保留、卸载删除。

@@ -6,6 +6,7 @@ references/open-api.md
 references/security-review.md
 references/build-test.md
 references/app-signing.md
+references/current-updates.md
 templates/node-trim-api-client.mjs
 templates/frontend-auth-flow.ts
 templates/cmd-main.sh
@@ -13,5 +14,5 @@ templates/manifest.template
 templates/privilege.package.json
 templates/resource.user-files.json
 templates/ui.gateway.json
-templates/ui.cgi.json
+templates/ui.gateway-mobile.json
 scripts/validate_fnos_project.py
